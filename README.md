@@ -68,7 +68,7 @@ minikube tunnel
 
 API available at `http://127.0.0.1/docs`.
 
-Database migrations run automatically on API pod startup via Alembic.
+Database migrations run automatically on API pod startup via Alembic
 
 ## Usage 
 
