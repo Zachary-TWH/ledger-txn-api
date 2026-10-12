@@ -126,4 +126,4 @@ Tests run against a separate `ledger_test` database and wipe themselves clean af
 ## Known limitations
 
 - `SECRET_KEY` is hardcoded in `main.py` for local dev, needs to move to an environment variable before this touches anything real.
-- `/dev-setup` is a convenience endpoint for quickly creating an EXTERNAL and test account locally. Not meant to exist in a production build.
+- `/dev-setup` is a convenience endpoint for quickly creating an EXTERNAL and test account locally. Not meant to exist in a production build.  
