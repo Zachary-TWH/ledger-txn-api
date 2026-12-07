@@ -5,8 +5,8 @@ from . import models
 from sqlalchemy import func
 from decimal import Decimal
 import logging
-from decimal import Decimal
 import requests
+from requests import RequestException
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ def fetch_exchange_rates_task(self):
 
                 db.commit()
                 logger.info(f"EXCHANGE RATE FETCH OK: base={base}")
-            except Exception as e:
+            except (RequestException, KeyError, TypeError, ValueError) as e:
                 logger.warning(f"EXCHANGE RATE FETCH FAILED: base={base}, error={e}")
                 raise self.retry(exc=e)
     finally:

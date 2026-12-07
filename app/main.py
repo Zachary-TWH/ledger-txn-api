@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi import Query
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, field_validator
 from .database import SessionLocal
@@ -16,10 +17,11 @@ from slowapi.middleware import SlowAPIMiddleware
 from .redis_client import redis_client
 import logging
 import secrets
+import os
 from contextlib import asynccontextmanager
 from prometheus_fastapi_instrumentator import Instrumentator
 
-SECRET_KEY = "your-secret-key-change-this-in-production"
+SECRET_KEY = os.getenv("SECRET_KEY", "dev-only-secret-key-change-me")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 REFRESH_TOKEN_EXPIRE_DAYS = 7
@@ -31,7 +33,7 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     yield
-    await redis_client.close()
+    await redis_client.aclose()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -131,6 +133,23 @@ def create_refresh_token() -> str:
     return secrets.token_hex(64)
 
 
+def create_refresh_token_row(db: Session, user: models.User) -> models.RefreshToken:
+    token = models.RefreshToken(
+        token=create_refresh_token(),
+        user_id=user.id,
+        expires_at=datetime.utcnow() + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
+    )
+    db.add(token)
+    return token
+
+
+def get_external_account(db: Session) -> models.Account:
+    external = db.query(models.Account).filter_by(owner_name="EXTERNAL").first()
+    if not external:
+        raise HTTPException(status_code=500, detail="EXTERNAL account not configured")
+    return external
+
+
 def hash_password(password: str) -> str:
     # converts "mysecret" → "$2b$12$randomhashstring..."
     return pwd_context.hash(password[:72])
@@ -199,17 +218,12 @@ def login(
     access_token = create_access_token(data={"sub": user.username})
 
     # create refresh token (long lived, stored in DB)
-    refresh_token = create_refresh_token()
-    expires_at = datetime.utcnow() + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
-    db_refresh_token = models.RefreshToken(
-        token=refresh_token, user_id=user.id, expires_at=expires_at
-    )
-    db.add(db_refresh_token)
+    db_refresh_token = create_refresh_token_row(db, user)
     db.commit()
 
     return {
         "access_token": access_token,
-        "refresh_token": refresh_token,
+        "refresh_token": db_refresh_token.token,
         "token_type": "bearer",
     }
 
@@ -231,13 +245,14 @@ async def deposit(
     if existing:
         raise HTTPException(status_code=409, detail="Duplicate request")
     # find the EXTERNAL account dynamically instead of hardcoding its id
-    external = db.query(models.Account).filter_by(owner_name="EXTERNAL").first()
-    if not external:
-        raise HTTPException(status_code=500, detail="EXTERNAL account not configured")
+    external = get_external_account(db)
 
     # with_for_update() locks the row so no other transaction can modify it until we commit or rollback
     account = (
-        db.query(models.Account).filter_by(id=req.account_id).with_for_update().first()
+        db.query(models.Account)
+        .filter_by(id=req.account_id, user_id=current_user.id)
+        .with_for_update()
+        .first()
     )
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
@@ -266,7 +281,7 @@ async def deposit(
     account.balance += req.amount
 
     db.commit()
-    await redis_client.delete(f"account:{req.account_id}")
+    await redis_client.delete(f"account:{current_user.id}:{req.account_id}")
     db.refresh(account)
     return {"transaction_id": txn.id, "new_balance": account.balance}
 
@@ -296,7 +311,10 @@ async def withdraw(
 
     # with_for_update() locks the row so no other transaction can modify it until we commit or rollback
     account = (
-        db.query(models.Account).filter_by(id=req.account_id).with_for_update().first()
+        db.query(models.Account)
+        .filter_by(id=req.account_id, user_id=current_user.id)
+        .with_for_update()
+        .first()
     )
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
@@ -334,7 +352,7 @@ async def withdraw(
 
     # commit everything together atomically — all or nothing
     db.commit()
-    await redis_client.delete(f"account:{req.account_id}")
+    await redis_client.delete(f"account:{current_user.id}:{req.account_id}")
     db.refresh(account)
     return {"transaction_id": txn.id, "new_balance": account.balance}
 
@@ -378,6 +396,13 @@ async def transfer(
 
     from_account = first if first.id == req.from_account_id else second
     to_account = second if second.id == req.to_account_id else first
+
+    if from_account.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if to_account.owner_name == "EXTERNAL":
+        raise HTTPException(
+            status_code=400, detail="Cannot transfer to EXTERNAL account"
+        )
 
     # does Alice have enough money to send? (checked in from_account's own currency, before conversion)
     if from_account.balance < req.amount:
@@ -435,8 +460,9 @@ async def transfer(
     to_account.balance += credited_amount
 
     db.commit()
-    await redis_client.delete(f"account:{from_account.id}")
-    await redis_client.delete(f"account:{to_account.id}")
+    await redis_client.delete(f"account:{current_user.id}:{from_account.id}")
+    if to_account.user_id is not None:
+        await redis_client.delete(f"account:{to_account.user_id}:{to_account.id}")
     db.refresh(from_account)
     db.refresh(to_account)
     return {
@@ -456,14 +482,18 @@ async def get_account(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    cache_key = f"account:{account_id}"
+    cache_key = f"account:{current_user.id}:{account_id}"
     cached = await redis_client.get(cache_key)
     if cached:
         logger.info(f"CACHE HIT: account {account_id}")
         return AccountOut.model_validate_json(cached)
 
     logger.info(f"CACHE MISS: account {account_id}")
-    account = db.query(models.Account).filter_by(id=account_id).first()
+    account = (
+        db.query(models.Account)
+        .filter_by(id=account_id, user_id=current_user.id)
+        .first()
+    )
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
@@ -480,12 +510,16 @@ def get_transactions(
     request: Request,
     account_id: int,
     db: Session = Depends(get_db),
-    page: int = 1,
-    page_size: int = 20,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
     current_user: models.User = Depends(get_current_user),
 ):
     # check account exists first
-    account = db.query(models.Account).filter_by(id=account_id).first()
+    account = (
+        db.query(models.Account)
+        .filter_by(id=account_id, user_id=current_user.id)
+        .first()
+    )
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
@@ -528,7 +562,11 @@ def check_integrity(
     current_user: models.User = Depends(get_current_user),
 ):
     # fetch the account
-    account = db.query(models.Account).filter_by(id=account_id).first()
+    account = (
+        db.query(models.Account)
+        .filter_by(id=account_id, user_id=current_user.id)
+        .first()
+    )
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
@@ -571,8 +609,26 @@ def create_account(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    if account.owner_name == "EXTERNAL":
+        existing = db.query(models.Account).filter_by(owner_name="EXTERNAL").first()
+        if existing:
+            return existing
+        new_account = models.Account(
+            owner_name="EXTERNAL",
+            currency="USD",
+            balance=0,
+            user_id=None,
+        )
+        db.add(new_account)
+        db.commit()
+        db.refresh(new_account)
+        return new_account
+
     new_account = models.Account(
-        owner_name=account.owner_name, currency=account.currency, balance=0
+        owner_name=account.owner_name,
+        currency=account.currency,
+        balance=0,
+        user_id=current_user.id,
     )
     db.add(new_account)
     db.commit()
@@ -592,8 +648,16 @@ def refresh(request: Request, req: RefreshTokenRequest, db: Session = Depends(ge
     if db_token.expires_at < datetime.utcnow():
         raise HTTPException(status_code=401, detail="Refresh token expired")
 
+    db_token.is_revoked = True
+    new_refresh_token = create_refresh_token_row(db, db_token.user)
+    db.commit()
+
     new_access_token = create_access_token(data={"sub": db_token.user.username})
-    return {"access_token": new_access_token, "token_type": "bearer"}
+    return {
+        "access_token": new_access_token,
+        "refresh_token": new_refresh_token.token,
+        "token_type": "bearer",
+    }
 
 
 @app.post("/logout")
@@ -618,13 +682,30 @@ def logout(
 
 
 @app.post("/dev-setup")
-def dev_setup(db: Session = Depends(get_db)):
+def dev_setup(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     # create EXTERNAL account
-    external = models.Account(owner_name="EXTERNAL", currency="USD", balance=0)
-    db.add(external)
+    external = db.query(models.Account).filter_by(owner_name="EXTERNAL").first()
+    if not external:
+        external = models.Account(owner_name="EXTERNAL", currency="USD", balance=0)
+        db.add(external)
+        db.flush()
     # create Alice
-    alice = models.Account(owner_name="Alice", currency="USD", balance=0)
-    db.add(alice)
+    alice = (
+        db.query(models.Account)
+        .filter_by(owner_name="Alice", user_id=current_user.id)
+        .first()
+    )
+    if not alice:
+        alice = models.Account(
+            owner_name="Alice",
+            currency="USD",
+            balance=0,
+            user_id=current_user.id,
+        )
+        db.add(alice)
     db.commit()
     db.refresh(external)
     db.refresh(alice)

@@ -1,6 +1,4 @@
 import os
-from app import models
-from decimal import Decimal
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -81,6 +79,24 @@ def test_create_account():
     data = response.json()
     assert data["owner_name"] == "Alice"
     assert data["balance"] == 0.0
+
+
+def test_account_is_not_visible_to_another_user():
+    client.post("/register", json={"username": "owner", "password": "testpass123"})
+    login = client.post("/login", data={"username": "owner", "password": "testpass123"})
+    owner_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    account = client.post(
+        "/accounts",
+        json={"owner_name": "Private", "currency": "USD"},
+        headers=owner_headers,
+    ).json()
+
+    client.post("/register", json={"username": "other", "password": "testpass123"})
+    login = client.post("/login", data={"username": "other", "password": "testpass123"})
+    other_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    response = client.get(f"/accounts/{account['id']}", headers=other_headers)
+    assert response.status_code == 404
 
 
 def test_deposit():
@@ -225,6 +241,22 @@ def test_refresh_returns_new_access_token():
     data = response.json()
     assert "access_token" in data
     assert len(data["access_token"]) > 0
+    assert "refresh_token" in data
+    assert data["refresh_token"] != refresh_token
+
+
+def test_refreshed_token_replaces_old_token():
+    access_token, refresh_token = login_and_get_tokens()
+
+    first_refresh = client.post("/refresh", json={"refresh_token": refresh_token})
+    assert first_refresh.status_code == 200
+    new_refresh_token = first_refresh.json()["refresh_token"]
+
+    old_refresh = client.post("/refresh", json={"refresh_token": refresh_token})
+    assert old_refresh.status_code == 401
+
+    second_refresh = client.post("/refresh", json={"refresh_token": new_refresh_token})
+    assert second_refresh.status_code == 200
 
 
 def test_refresh_with_invalid_token_fails():

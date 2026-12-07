@@ -9,7 +9,7 @@ A REST API for a double-entry bookkeeping ledger, built with FastAPI and Postgre
 - Idempotency on all write operations, safe to retry without double-processing
 - JWT access tokens plus long-lived refresh tokens, with server-side revocation on logout
 - Row-level locking on balance updates to prevent race conditions under concurrent load
-- Currency mismatch protection, transfers between accounts in different currencies are rejected
+- Cross-currency transfers use the latest stored exchange rate
 - Rate limiting on every endpoint to guard against abuse
 - Balance integrity check, recomputes balance from ledger entries and flags any discrepancy, both on demand (endpoint) and automatically via a scheduled Celery Beat job (every minute)
 - Redis caching on account lookups to reduce database load, with cache invalidation on writes so balances never go stale after a deposit, withdrawal, or transfer

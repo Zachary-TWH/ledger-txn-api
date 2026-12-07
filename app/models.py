@@ -26,6 +26,7 @@ class Account(Base):
     __tablename__ = "accounts"
 
     id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     owner_name = Column(String, nullable=False)
     currency = Column(String, nullable=False, default="USD")
     balance = Column(Numeric(precision=18, scale=2), nullable=False, default=0)
