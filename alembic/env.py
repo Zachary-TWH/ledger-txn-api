@@ -39,6 +39,7 @@ def run_migrations_offline() -> None:
     """
     import os
     from dotenv import load_dotenv
+
     load_dotenv(override=False)
 
     url = os.getenv("DATABASE_URL") or config.get_main_option("sqlalchemy.url")
@@ -56,17 +57,15 @@ def run_migrations_online() -> None:
     import os
     from dotenv import load_dotenv
     from sqlalchemy import create_engine
+
     load_dotenv(override=False)
 
     url = os.getenv("DATABASE_URL") or config.get_main_option("sqlalchemy.url")
 
-
     connectable = create_engine(url, poolclass=pool.NullPool)
 
     with connectable.connect() as connection:
-        context.configure(
-            connection=connection, target_metadata=target_metadata
-        )
+        context.configure(connection=connection, target_metadata=target_metadata)
 
         with context.begin_transaction():
             context.run_migrations()

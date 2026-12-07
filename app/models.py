@@ -1,11 +1,21 @@
 # defines the structure of the tables as Python classes and blueprints for SQLAlchemy to use when creating the tables in Postgres
 
-from sqlalchemy import Column, Integer, String, Numeric, ForeignKey, DateTime, Enum, Boolean
+from sqlalchemy import (
+    Column,
+    Integer,
+    String,
+    Numeric,
+    ForeignKey,
+    DateTime,
+    Enum,
+    Boolean,
+)
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from .database import Base
 
 import enum
+
 
 class EntryType(str, enum.Enum):
     DEBIT = "DEBIT"
@@ -20,6 +30,7 @@ class Account(Base):
     currency = Column(String, nullable=False, default="USD")
     balance = Column(Numeric(precision=18, scale=2), nullable=False, default=0)
 
+
 class Transaction(Base):
     __tablename__ = "transactions"
 
@@ -31,6 +42,7 @@ class Transaction(Base):
     exchange_rate_used = Column(Numeric(precision=18, scale=6), nullable=True)
 
     entries = relationship("LedgerEntry", back_populates="transaction")
+
 
 class LedgerEntry(Base):
     __tablename__ = "ledger_entries"
@@ -63,6 +75,7 @@ class RefreshToken(Base):
     is_revoked = Column(Boolean, default=False, nullable=False)
 
     user = relationship("User")
+
 
 class ExchangeRate(Base):
     __tablename__ = "exchange_rates"

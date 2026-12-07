@@ -10,6 +10,7 @@ import requests
 
 logger = logging.getLogger(__name__)
 
+
 @celery_app.task
 def reconcile_all_accounts_task():
     db = SessionLocal()
@@ -18,27 +19,32 @@ def reconcile_all_accounts_task():
         for account in accounts:
             total_credits = db.query(func.sum(models.LedgerEntry.amount)).filter(
                 models.LedgerEntry.account_id == account.id,
-                models.LedgerEntry.entry_type == models.EntryType.CREDIT
+                models.LedgerEntry.entry_type == models.EntryType.CREDIT,
             ).scalar() or Decimal(0)
 
             total_debits = db.query(func.sum(models.LedgerEntry.amount)).filter(
                 models.LedgerEntry.account_id == account.id,
-                models.LedgerEntry.entry_type == models.EntryType.DEBIT
+                models.LedgerEntry.entry_type == models.EntryType.DEBIT,
             ).scalar() or Decimal(0)
 
             computed_balance = total_credits - total_debits
 
             if computed_balance != account.balance:
-                logger.warning(f"RECONCILIATION ALERT: account {account.id} ({account.owner_name}) "
-                      f"stored={account.balance}, computed={computed_balance}")
+                logger.warning(
+                    f"RECONCILIATION ALERT: account {account.id} ({account.owner_name}) "
+                    f"stored={account.balance}, computed={computed_balance}"
+                )
             else:
-                logger.info(f"RECONCILIATION OK: account {account.id} ({account.owner_name}) "
-                      f"balance={account.balance}")
+                logger.info(
+                    f"RECONCILIATION OK: account {account.id} ({account.owner_name}) "
+                    f"balance={account.balance}"
+                )
     finally:
         db.close()
 
 
 SUPPORTED_CURRENCIES = ["USD", "EUR", "GBP", "SGD", "JPY"]
+
 
 @celery_app.task(bind=True, max_retries=3, default_retry_delay=30)
 def fetch_exchange_rates_task(self):
@@ -47,8 +53,7 @@ def fetch_exchange_rates_task(self):
         for base in SUPPORTED_CURRENCIES:
             try:
                 response = requests.get(
-                    f"https://api.frankfurter.app/latest?from={base}",
-                    timeout=5
+                    f"https://api.frankfurter.app/latest?from={base}", timeout=5
                 )
                 response.raise_for_status()
                 data = response.json()
@@ -59,7 +64,7 @@ def fetch_exchange_rates_task(self):
                     db_rate = models.ExchangeRate(
                         base_currency=base,
                         quote_currency=quote,
-                        rate=Decimal(str(rate))
+                        rate=Decimal(str(rate)),
                     )
                     db.add(db_rate)
 

@@ -38,7 +38,7 @@ resource "kubernetes_deployment" "api" {
               memory = "256Mi"
             }
           }
-                  
+
           env {
             name  = "DATABASE_URL"
             value = "postgresql://postgres:localtest@postgres:5432/ledger"
